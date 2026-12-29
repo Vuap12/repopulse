@@ -136,12 +136,23 @@ def should_ignore(relative_path: PurePath, config: dict[str, Any]) -> bool:
 
 
 def count_lines(path: Path, language: str) -> tuple[int, int, int, int]:
-    """Count total, code, blank, and comment lines for a source file."""
+    """Count total, code, blank, and comment lines for a source file.
+
+    Languages with ``/* ... */`` block comments are scanned with block
+    state carried across lines, so interior block lines count as comments
+    even without a leading ``*``, while code outside a block (including
+    code after ``*/`` or before a trailing block) counts as code. A
+    ``/*`` inside a string literal does not open a block. Other languages
+    keep the comment-prefix check. Blank lines stay blank.
+    """
     prefixes = COMMENT_PREFIXES.get(language, ())
+    has_block_comments = "/*" in prefixes
+    has_line_comments = "//" in prefixes
     total = 0
     blank = 0
     comments = 0
     code = 0
+    in_block = False
 
     with path.open("r", encoding="utf-8", errors="ignore") as handle:
         for line in handle:
@@ -149,12 +160,55 @@ def count_lines(path: Path, language: str) -> tuple[int, int, int, int]:
             if line.isspace():
                 blank += 1
                 continue
-
-            stripped = line.lstrip()
-            if prefixes and any(stripped.startswith(prefix) for prefix in prefixes):
+            if not has_block_comments:
+                stripped = line.lstrip()
+                if prefixes and any(stripped.startswith(prefix) for prefix in prefixes):
+                    comments += 1
+                else:
+                    code += 1
+                continue
+            has_code = False
+            has_comment = in_block
+            index = 0
+            while index < len(line):
+                if in_block:
+                    has_comment = True
+                    if line.startswith("*/", index):
+                        in_block = False
+                        index += 2
+                    else:
+                        index += 1
+                    continue
+                if line.startswith("/*", index):
+                    has_comment = True
+                    in_block = True
+                    index += 2
+                    continue
+                if has_line_comments and line.startswith("//", index):
+                    has_comment = True
+                    break
+                char = line[index]
+                if char in "'\"`":
+                    has_code = True
+                    index += 1
+                    while index < len(line):
+                        if line[index] == "\\":
+                            index += 2
+                            continue
+                        if line[index] == char:
+                            index += 1
+                            break
+                        index += 1
+                    continue
+                if not char.isspace():
+                    has_code = True
+                index += 1
+            if has_code:
+                code += 1
+            elif has_comment:
                 comments += 1
             else:
-                code += 1
+                blank += 1
 
     return total, code, blank, comments
 
